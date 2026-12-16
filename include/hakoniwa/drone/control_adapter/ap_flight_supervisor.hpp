@@ -42,7 +42,8 @@ struct ApLandingStatus {
  * The caller owns the flight targets, touchdown and disarm.
  *
  * Outside this implementation: battery, ground station, terrain, crash check,
- * vibration compensation and thrust loss. The interface has no caller-owned
+ * vibration compensation and thrust loss. Motor telemetry is unused:
+ * Copter::thrust_loss_check uses throttle, attitude and descent. The interface has no caller-owned
  * landing state, so an EKF failsafe during such a landing still gets the pause.
  * Radio recovery uses the first available input instead of three good frames.
  * Dead reckoning requires wind-relative aiding from airspeed or drag fusion,
