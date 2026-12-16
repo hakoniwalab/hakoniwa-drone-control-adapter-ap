@@ -6,6 +6,7 @@
 
 #include "hakoniwa/drone/control_adapter/adapter_plugin.hpp"
 #include "hakoniwa/drone/control_adapter/ap_allocation_feedback_policy.hpp"
+#include "hakoniwa/drone/control_adapter/ap_flight_supervisor.hpp"
 #include "hakoniwa/drone/control_adapter/ap_position_control_3d_backend.hpp"
 #include "hakoniwa/drone/control_adapter/ardupilot_controller_config_loader.hpp"
 #include "ap_sensor_filters.hpp"
@@ -40,6 +41,8 @@ struct Context {
     // cycle by its altitude stages (AC_PosControl::update_z_controller). Shared so a stage keeps it
     // whatever the destruction order.
     std::shared_ptr<adapter::ApMotorThrottleLimits> motor_limits{std::make_shared<adapter::ApMotorThrottleLimits>()};
+    std::shared_ptr<adapter::ApEkfStatus> ekf_status;
+    std::shared_ptr<adapter::ApLandingStatus> landing_status{std::make_shared<adapter::ApLandingStatus>()};
 };
 
 void set_error(char* error, std::size_t error_size, const std::string& message)
@@ -159,10 +162,10 @@ void* create_context(const char* config_path, char* error, std::size_t error_siz
 {
     clear_error(error, error_size);
     try {
-        auto* context = new Context{};
+        auto context = std::make_unique<Context>();
         context->config = adapter::ArdupilotControllerConfigLoader{}.load_from_file(config_path);
         context->capabilities = read_file(HAKO_AP_CAPABILITY_PATH);
-        return context;
+        return context.release();
     } catch (const std::exception& exception) {
         set_error(error, error_size, exception.what());
         return nullptr;
@@ -232,7 +235,11 @@ void* create_backend(void* context, BackendKind kind, const void* argument, char
         case BackendKind::Ekf: {
 #ifdef HAKO_AP_PLUGIN_WITH_EKF3
             // NavEKF3 through the DAL replay boundary (ap_ekf3_backend.hpp).
-            auto* ekf = new adapter::ApEkf3Backend();
+            auto status = plugin_context->ekf_status;
+            if (!status) {
+                status = std::make_shared<adapter::ApEkfStatus>();
+            }
+            auto ekf = std::make_unique<adapter::ApEkf3Backend>(status);
 #ifdef HAKO_ENABLE_SENSOR_MODEL_V2
             // [SEN-GPS-385] As AP_GPS::get_lag(): GPS1_DELAY_MS 0 means the receiver's own lag.
             ekf->set_gps_lag_sec((config.ekf.gps_delay_ms > 0.0 ? config.ekf.gps_delay_ms
@@ -250,11 +257,18 @@ void* create_backend(void* context, BackendKind kind, const void* argument, char
             if (argument != nullptr) {
                 ekf->set_config(*static_cast<const adapter::EkfAdapterConfig*>(argument));
             }
-            return static_cast<adapter::IEkfAdapter*>(ekf);
+            plugin_context->ekf_status = std::move(status);
+            return static_cast<adapter::IEkfAdapter*>(ekf.release());
 #else
             return nullptr;  // built without NavEKF3 (HAKONIWA_AP_ENABLE_EKF3=OFF)
 #endif
         }
+        case BackendKind::FlightSupervisor:
+            if (!plugin_context->ekf_status) {
+                throw std::invalid_argument("ArduPilot flight supervisor requires an EKF backend created in this context");
+            }
+            return static_cast<adapter::IFlightSupervisor*>(new adapter::ApFlightSupervisor(
+                config.flight_supervisor, plugin_context->ekf_status, plugin_context->landing_status));
         case BackendKind::PositionControl3D:
             if (config.sensor_filter.accel_cutoff_hz > 0.0) {
                 auto* backend = new filters::FilteredPositionControl3D(config);
@@ -301,6 +315,9 @@ void destroy_backend(BackendKind kind, void* backend)
         break;
     case BackendKind::Ekf:
         delete static_cast<adapter::IEkfAdapter*>(backend);
+        break;
+    case BackendKind::FlightSupervisor:
+        delete static_cast<adapter::IFlightSupervisor*>(backend);
         break;
     }
 }

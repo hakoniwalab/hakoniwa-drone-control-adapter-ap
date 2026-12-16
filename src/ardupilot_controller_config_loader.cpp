@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include "hakoniwa/drone/control_adapter/ardupilot_controller_config_loader.hpp"
@@ -21,6 +22,43 @@ std::string optional_string(const std::string& s, const char* key) {
     std::smatch m; const std::regex r("\\\"" + std::string(key) + "\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"");
     return std::regex_search(s,m,r) ? m[1].str() : std::string{};
 }
+
+std::string parameter_object(const std::string& text)
+{
+    const std::regex start(R"("parameters"\s*:\s*\{)");
+    std::smatch match;
+    if (!std::regex_search(text, match, start)) {
+        return {};
+    }
+    // Count braces outside JSON strings, including when an unrelated parameter is an object.
+    const std::regex token(R"("(?:[^"\\]|\\.)*"|[{}])");
+    const auto begin = match[0].second;
+    unsigned depth = 1;
+    for (std::sregex_iterator it(begin, text.end(), token), end; it != end; ++it) {
+        const auto& item = (*it)[0];
+        if (*item.first == '{') {
+            ++depth;
+        } else if (*item.first == '}' && --depth == 0) {
+            return {begin, item.first};
+        }
+    }
+    throw std::invalid_argument("config parameters object is missing its closing brace");
+}
+
+double supervisor_parameter(const std::string& parameters, const char* key, double fallback)
+{
+    const std::regex entry("\"" + std::string(key) + R"("\s*:\s*)");
+    std::smatch match;
+    if (!std::regex_search(parameters, match, entry)) {
+        return fallback;
+    }
+    const std::regex numeric(R"((-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\s*(?:[,}]|$))");
+    const auto value = match[0].second;
+    if (!std::regex_search(value, parameters.end(), match, numeric, std::regex_constants::match_continuous)) {
+        throw std::invalid_argument(std::string(key) + " must be a number");
+    }
+    return std::strtod(match[1].str().c_str(), nullptr);
+}
 }
 ArdupilotControllerConfig ArdupilotControllerConfigLoader::load_from_file(const std::string& path) const {
     std::ifstream f(path); if (!f) throw std::runtime_error("failed to open config file: "+path);
@@ -28,6 +66,15 @@ ArdupilotControllerConfig ArdupilotControllerConfigLoader::load_from_file(const 
 }
 ArdupilotControllerConfig ArdupilotControllerConfigLoader::load_from_text(const std::string& s) const {
     ArdupilotControllerConfig c{};
+    const auto parameters = parameter_object(s);
+    auto& supervisor = c.flight_supervisor;
+    supervisor.ekf_threshold = supervisor_parameter(parameters, "FS_EKF_THRESH", supervisor.ekf_threshold);
+    supervisor.ekf_action = supervisor_parameter(parameters, "FS_EKF_ACTION", supervisor.ekf_action);
+    supervisor.ekf_filter_hz = supervisor_parameter(parameters, "FS_EKF_FILT", supervisor.ekf_filter_hz);
+    supervisor.radio_action = supervisor_parameter(parameters, "FS_THR_ENABLE", supervisor.radio_action);
+    supervisor.radio_timeout_sec = supervisor_parameter(parameters, "RC_FS_TIMEOUT", supervisor.radio_timeout_sec);
+    supervisor.failsafe_options = supervisor_parameter(parameters, "FS_OPTIONS", supervisor.failsafe_options);
+    supervisor.validate();
 #ifdef HAKO_ENABLE_SENSOR_MODEL_V2
     auto& sensor = c.sensor_model_v2;
     const double orientation = optional_number(s, "AHRS_ORIENTATION", 0.0);

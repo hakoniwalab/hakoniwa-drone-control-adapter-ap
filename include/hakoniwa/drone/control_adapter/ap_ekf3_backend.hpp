@@ -11,6 +11,8 @@
 
 namespace hakoniwa::drone::control_adapter {
 
+struct ApEkfStatus;
+
 /**
  * Minimal in-process ArduPilot 4.6.3 NavEKF3 backend.
  *
@@ -21,6 +23,7 @@ namespace hakoniwa::drone::control_adapter {
 class ApEkf3Backend final : public IEkfAdapter {
 public:
     ApEkf3Backend();
+    explicit ApEkf3Backend(std::shared_ptr<ApEkfStatus> supervisor_status);
     ~ApEkf3Backend() override;
 
     ApEkf3Backend(const ApEkf3Backend&) = delete;

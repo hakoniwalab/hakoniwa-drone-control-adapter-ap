@@ -191,9 +191,17 @@ public:
     }
     PositionControl3DOutput run_position(const PositionControl3DPositionInput& input, double dt_sec) override
     {
-        PositionControl3DPositionInput filtered = input;
-        filter(filtered.state);
-        return inner_.run_position(filtered, dt_sec);
+        switch (input.flight_phase) {
+        case FlightPhase::Normal:
+        case FlightPhase::Takeoff:
+        case FlightPhase::Landing: {
+            PositionControl3DPositionInput filtered = input;
+            filter(filtered.state);
+            return inner_.run_position(filtered, dt_sec);
+        }
+        default:
+            return inner_.run_position(input, dt_sec);
+        }
     }
     PositionControl3DOutput run_velocity(const PositionControl3DVelocityInput& input, double dt_sec) override
     {

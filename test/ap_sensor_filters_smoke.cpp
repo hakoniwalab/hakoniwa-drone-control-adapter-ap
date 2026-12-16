@@ -127,6 +127,56 @@ Interface* backend(const LoadedPlugin& loaded, void* context, plugin::BackendKin
     return result;
 }
 
+void plugin_flight_supervisor_lifetime(const char* library_path, const char* config_path)
+{
+    const auto loaded = load_plugin(library_path);
+    require(loaded.api->abi_version == plugin::kPluginAbiVersion, "plugin ABI version");
+    require(std::string(loaded.api->interface_revision) == plugin::kInterfaceRevision,
+            "plugin flight supervisor interface revision");
+    char error[256]{};
+    auto* context = loaded.api->create_context(config_path, error, sizeof(error));
+    require(context != nullptr, error);
+    const auto check_missing_ekf = [&](void* vehicle) {
+        auto* result = loaded.api->create_backend(vehicle, plugin::BackendKind::FlightSupervisor,
+                                                 nullptr, error, sizeof(error));
+        require(result == nullptr && std::string(error).find("requires an EKF backend") != std::string::npos,
+                "supervisor creation requires an EKF in its own context");
+    };
+    check_missing_ekf(context);
+#ifdef HAKO_AP_PLUGIN_WITH_EKF3
+    auto* ekf = backend<adapter::IEkfAdapter>(loaded, context, plugin::BackendKind::Ekf);
+    auto* other = loaded.api->create_context(config_path, error, sizeof(error));
+    require(other != nullptr, error);
+    check_missing_ekf(other);
+    loaded.api->destroy_context(other);
+
+    auto* supervisor = backend<adapter::IFlightSupervisor>(loaded, context, plugin::BackendKind::FlightSupervisor);
+    require(supervisor->update({}).active_mode == adapter::ActiveFlightMode::Normal, "supervisor reads EKF status");
+    loaded.api->destroy_backend(plugin::BackendKind::Ekf, ekf);
+    loaded.api->destroy_context(context);
+    supervisor->reset();
+    require(supervisor->update({}).active_mode == adapter::ActiveFlightMode::Normal,
+            "supervisor is safe after EKF and context destruction");
+    loaded.api->destroy_backend(plugin::BackendKind::FlightSupervisor, supervisor);
+#else
+    loaded.api->destroy_context(context);
+#endif
+}
+
+void reject_unsupported_phases(adapter::IPositionControl3DBackend& position)
+{
+    adapter::PositionControl3DPositionInput input{};
+    for (auto phase : {adapter::FlightPhase::Descend, static_cast<adapter::FlightPhase>(255)}) {
+        input.flight_phase = phase;
+        try {
+            position.run_position(input, 0.02);
+        } catch (const std::invalid_argument&) {
+            continue;
+        }
+        require(false, "unsupported position phase must throw std::invalid_argument");
+    }
+}
+
 void plugin_filters_reduce_high_frequency_inputs(const char* library_path, const char* config_path)
 {
     auto loaded = load_plugin(library_path);
@@ -163,6 +213,8 @@ void plugin_filters_reduce_high_frequency_inputs(const char* library_path, const
 
     auto* plain_pos = backend<adapter::IPositionControl3DBackend>(loaded, plain_context, plugin::BackendKind::PositionControl3D);
     auto* filtered_pos = backend<adapter::IPositionControl3DBackend>(loaded, filtered_context, plugin::BackendKind::PositionControl3D);
+    reject_unsupported_phases(*plain_pos);
+    reject_unsupported_phases(*filtered_pos);
     adapter::PositionControl3DVelocityInput position{};
     double plain_thrust = 0.0, filtered_thrust = 0.0;
     for (int i = 0; i < 100; ++i) {
@@ -230,6 +282,7 @@ int main(int argc, char** argv)
     require(argc == 3, "usage: test plugin config");
     biquad_matches_ardupilot_response();
     loader_defaults_filters_to_zero(argv[2]);
+    plugin_flight_supervisor_lifetime(argv[1], argv[2]);
     plugin_filters_reduce_high_frequency_inputs(argv[1], argv[2]);
 #ifdef HAKO_ENABLE_SENSOR_MODEL_V2
     plugin_rate_control_uses_board_orientation(argv[1], argv[2]);

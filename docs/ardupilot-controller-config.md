@@ -19,7 +19,7 @@ the caller remains authoritative for every state update.
 
 ## Takeoff and landing phases
 
-The AP plugin is always built with `HAKO_ENABLE_FLIGHT_PHASE`. `takeoff_profile`
+The AP plugin always implements the flight-phase interface. `takeoff_profile`
 and `landing_profile` select the ArduCopter-style handling of the caller's
 `Takeoff` and `Landing` phases. The profile reads `MOT_SPOOL_TIME`,
 `TKOFF_SLEW_TIME`, `TKOFF_THR_MAX`, `LAND_SPEED`, `LAND_SPEED_HIGH`, and
@@ -71,6 +71,27 @@ takeoff point; contact uses height, vertical speed, acceleration, and the
 adapter's lower-thrust limit. A completed landing is written to stderr as
 `AP adapter landed phase_time_sec=...`; Commander retains its separate
 service-side truth `landed` decision.
+
+## Flight supervisor
+
+The host creates the flight supervisor after the EKF in the same plugin
+context. These optional keys belong in the `parameters` object.
+
+| Parameter | Default | Accepted values and behavior |
+| --- | --- | --- |
+| `FS_EKF_THRESH` | `0.8` | Finite innovation test ratio threshold. A value at or below zero disables the EKF check. |
+| `FS_EKF_ACTION` | `1` | `1` for LAND, `2` for ALT_HOLD (LAND during radio failsafe), `3` for LAND even in modes that can fly without position. LAND already holding position switches to positionless LAND. |
+| `FS_EKF_FILT` | `5.0` Hz | Finite and nonnegative. Sets the position, velocity, and height variance filter cutoff. Zero disables filtering. |
+| `FS_THR_ENABLE` | `1` | `0` disables radio failsafe, `1` selects RTL, `3` selects LAND, and `7` selects BRAKE. RTL and BRAKE fall back to LAND when the mode change is refused. `2`, `4`, `5`, and `6` are rejected because they need mission or SmartRTL support. |
+| `RC_FS_TIMEOUT` | `1.0` s | `0.5` to `10` seconds without RC input. |
+| `FS_OPTIONS` | `16` | 32-bit integer mask. `4` continues in GUIDED after radio loss. `8` continues an active LAND after radio loss. Other bits are ignored. |
+
+The EKF check runs at 10 Hz. Once it has passed, ten failing checks can
+trigger a failsafe. A radio timeout disarms an armed vehicle on the ground.
+Failsafe LAND can hold altitude for four seconds from mode entry. The
+supervisor publishes the pause and reports positionless LAND as `Descend`.
+Stage 1 position control rejects `Descend`. The host owns mode targets and
+touchdown detection.
 
 ## Thrust units
 

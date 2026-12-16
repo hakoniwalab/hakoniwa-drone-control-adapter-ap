@@ -410,6 +410,16 @@ PositionControl3DOutput ApPositionControl3DBackend::run(
 PositionControl3DOutput ApPositionControl3DBackend::run_position(
     const PositionControl3DPositionInput& input, double dt_sec)
 {
+    switch (input.flight_phase) {
+    case FlightPhase::Normal:
+    case FlightPhase::Takeoff:
+    case FlightPhase::Landing:
+        break;
+    case FlightPhase::Descend:
+        throw std::invalid_argument("ArduPilot position control does not support FlightPhase::Descend");
+    default:
+        throw std::invalid_argument("unknown position control flight phase");
+    }
     if (!phase_dispatch_bypass_) {
         if (!phase_started_ || input.flight_phase != flight_phase_) {
             enter_phase(input.flight_phase, input);
