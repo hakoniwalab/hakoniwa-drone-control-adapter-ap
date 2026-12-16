@@ -26,6 +26,10 @@ and `landing_profile` select the ArduCopter-style handling of the caller's
 `LAND_ALT_LOW`; time, throttle fraction, speed, and altitude use seconds,
 0..1, m/s, and metres at the adapter boundary.
 
+`Descend` always uses the landing speed profile. It commands level attitude,
+holds the heading from entry, and accepts unavailable horizontal estimates.
+Switching from profiled `Landing` to `Descend` preserves the vertical path.
+
 `ARMING_DELAY_SEC` is an adapter-only setting (default 2.0 seconds), named
 after ArduCopter's compile-time constant rather than an EEPROM-backed
 ArduPilot parameter. It is therefore not written by the ArduPilot parameter
@@ -88,10 +92,11 @@ context. These optional keys belong in the `parameters` object.
 
 The EKF check runs at 10 Hz. Once it has passed, ten failing checks can
 trigger a failsafe. A radio timeout disarms an armed vehicle on the ground.
-Failsafe LAND can hold altitude for four seconds from mode entry. The
-supervisor publishes the pause and reports positionless LAND as `Descend`.
-Stage 1 position control rejects `Descend`. The host owns mode targets and
-touchdown detection.
+The supervisor reports positionless LAND as `Descend`. During a failsafe
+landing pause, the position backend commands zero climb rate for four seconds
+from LAND entry in both `Landing` and `Descend`, regardless of `landing_profile`.
+The backend uses its existing touchdown detector to switch to idle thrust.
+The host owns mode targets and the decision to end the landing phase.
 
 ## Thrust units
 

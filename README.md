@@ -64,7 +64,9 @@ Hosts can create the flight supervisor after EKF3 in the same plugin context.
 It applies ArduCopter's EKF and radio failsafes to GUIDED and LOITER. It reports
 the active mode for the host to fly and keeps the failsafe mode after recovery
 until a pilot mode change succeeds, the vehicle disarms, or the host resets it.
-The position backend rejects the `Descend` phase in Stage 1.
+`Descend` uses the landing speed profile with a level attitude and holds the
+heading from entry. The position backend honors the supervisor's four-second
+failsafe pause in both `Landing` and `Descend`.
 
 The current scope intentionally excludes:
 

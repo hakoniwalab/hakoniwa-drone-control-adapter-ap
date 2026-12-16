@@ -273,11 +273,13 @@ void* create_backend(void* context, BackendKind kind, const void* argument, char
             if (config.sensor_filter.accel_cutoff_hz > 0.0) {
                 auto* backend = new filters::FilteredPositionControl3D(config);
                 backend->set_motor_limits_source(motor_limits);
+                backend->set_landing_status_source(plugin_context->landing_status);
                 return static_cast<adapter::IPositionControl3DBackend*>(backend);
             } else {
                 auto* backend = new adapter::ApPositionControl3DBackend(config.altitude_control, config.horizontal_control,
                                                                       adapter::position_shaping_for(config), config.flight_phase);
                 backend->set_motor_limits_source(motor_limits);
+                backend->set_landing_status_source(plugin_context->landing_status);
                 return static_cast<adapter::IPositionControl3DBackend*>(backend);
             }
         }

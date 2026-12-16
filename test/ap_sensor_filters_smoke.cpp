@@ -163,19 +163,49 @@ void plugin_flight_supervisor_lifetime(const char* library_path, const char* con
 #endif
 }
 
-void reject_unsupported_phases(adapter::IPositionControl3DBackend& position)
+void reject_unknown_phase(adapter::IPositionControl3DBackend& position)
 {
     adapter::PositionControl3DPositionInput input{};
-    for (auto phase : {adapter::FlightPhase::Descend, static_cast<adapter::FlightPhase>(255)}) {
-        input.flight_phase = phase;
-        try {
-            position.run_position(input, 0.02);
-        } catch (const std::invalid_argument&) {
-            continue;
-        }
-        require(false, "unsupported position phase must throw std::invalid_argument");
+    input.flight_phase = static_cast<adapter::FlightPhase>(255);
+    try {
+        position.run_position(input, 0.02);
+    } catch (const std::invalid_argument&) {
+        return;
     }
+    require(false, "unknown position phase must throw std::invalid_argument");
 }
+
+#ifdef HAKO_AP_PLUGIN_WITH_EKF3
+void plugin_position_uses_supervisor_pause(
+    const LoadedPlugin& loaded, void* context, adapter::IPositionControl3DBackend& position)
+{
+    auto* ekf = backend<adapter::IEkfAdapter>(loaded, context, plugin::BackendKind::Ekf);
+    auto* supervisor = backend<adapter::IFlightSupervisor>(loaded, context, plugin::BackendKind::FlightSupervisor);
+    adapter::FlightSupervisorInput status{};
+    status.armed = status.in_air = true;
+    supervisor->update(status);
+    status.time_usec = 1'000'000;
+    status.manual_control_available = false;
+    require(supervisor->update(status).active_mode == adapter::ActiveFlightMode::Descend,
+            "radio failsafe with no position should start positionless LAND");
+
+    adapter::PositionControl3DPositionInput input{};
+    input.flight_phase = adapter::FlightPhase::Descend;
+    input.state.position.z = -5.0;
+    position.reset();
+    for (int step = 0; step < 100; ++step) {
+        require(position.run_position(input, 0.02).thrust.body_z == -1.0,
+                "plugin Descend should command hover during the pause");
+    }
+    loaded.api->destroy_backend(plugin::BackendKind::FlightSupervisor, supervisor);
+    double thrust = 0.0;
+    for (int step = 0; step < 25; ++step) {
+        thrust = position.run_position(input, 0.02).thrust.body_z;
+    }
+    require(thrust > -1.0, "plugin Descend should resume when the supervisor is destroyed");
+    loaded.api->destroy_backend(plugin::BackendKind::Ekf, ekf);
+}
+#endif
 
 void plugin_filters_reduce_high_frequency_inputs(const char* library_path, const char* config_path)
 {
@@ -213,8 +243,8 @@ void plugin_filters_reduce_high_frequency_inputs(const char* library_path, const
 
     auto* plain_pos = backend<adapter::IPositionControl3DBackend>(loaded, plain_context, plugin::BackendKind::PositionControl3D);
     auto* filtered_pos = backend<adapter::IPositionControl3DBackend>(loaded, filtered_context, plugin::BackendKind::PositionControl3D);
-    reject_unsupported_phases(*plain_pos);
-    reject_unsupported_phases(*filtered_pos);
+    reject_unknown_phase(*plain_pos);
+    reject_unknown_phase(*filtered_pos);
     adapter::PositionControl3DVelocityInput position{};
     double plain_thrust = 0.0, filtered_thrust = 0.0;
     for (int i = 0; i < 100; ++i) {
@@ -223,6 +253,10 @@ void plugin_filters_reduce_high_frequency_inputs(const char* library_path, const
         filtered_thrust += std::abs(filtered_pos->run_velocity(position, 0.02).thrust.body_z);
     }
     require(filtered_thrust < plain_thrust, "accelerometer filter attenuates 3D position input");
+#ifdef HAKO_AP_PLUGIN_WITH_EKF3
+    plugin_position_uses_supervisor_pause(loaded, plain_context, *plain_pos);
+    plugin_position_uses_supervisor_pause(loaded, filtered_context, *filtered_pos);
+#endif
 
     loaded.api->destroy_backend(plugin::BackendKind::RateControl, plain_rate);
     loaded.api->destroy_backend(plugin::BackendKind::RateControl, filtered_rate);

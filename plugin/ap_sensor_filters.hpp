@@ -189,6 +189,10 @@ public:
     {
         inner_.set_motor_limits_source(std::move(source));
     }
+    void set_landing_status_source(std::shared_ptr<const ApLandingStatus> source)
+    {
+        inner_.set_landing_status_source(std::move(source));
+    }
     PositionControl3DOutput run_position(const PositionControl3DPositionInput& input, double dt_sec) override
     {
         switch (input.flight_phase) {
@@ -197,6 +201,14 @@ public:
         case FlightPhase::Landing: {
             PositionControl3DPositionInput filtered = input;
             filter(filtered.state);
+            return inner_.run_position(filtered, dt_sec);
+        }
+        case FlightPhase::Descend: {
+            // Horizontal estimates can be unavailable. Restart their filters when control resumes.
+            ax_.reset();
+            ay_.reset();
+            PositionControl3DPositionInput filtered = input;
+            filtered.state.acceleration.z = az_.apply(input.state.acceleration.z);
             return inner_.run_position(filtered, dt_sec);
         }
         default:

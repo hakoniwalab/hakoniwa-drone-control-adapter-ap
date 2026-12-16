@@ -7,6 +7,8 @@
 
 namespace hakoniwa::drone::control_adapter {
 
+struct ApLandingStatus;
+
 /**
  * AC_PosControl::input_pos_xyz: a position target is not handed to the position P controller as it
  * is. ArduPilot moves a desired position toward it along a kinematic path limited in speed,
@@ -71,6 +73,7 @@ public:
     PositionControl3DOutput run_position(const PositionControl3DPositionInput& input, double dt_sec) override;
     PositionControl3DOutput run_velocity(const PositionControl3DVelocityInput& input, double dt_sec) override;
     void set_motor_limits_source(std::shared_ptr<const ApMotorThrottleLimits> source) { motor_limits_ = source; altitude_.set_motor_limits_source(std::move(source)); }
+    void set_landing_status_source(std::shared_ptr<const ApLandingStatus> source) { landing_status_ = std::move(source); }
     double landing_velocity_target_up_mps() const { return landing_vel_up_mps_; }
     double landing_acceleration_target_up_mps2() const { return landing_accel_up_mps2_; }
 
@@ -82,12 +85,15 @@ private:
         const std::optional<double>& target_yaw_rad,
         const std::optional<double>& target_yaw_rate_rad_sec,
         double dt_sec);
+    NormalizedVerticalThrustCommand run_altitude(
+        const PositionControl3DState& state, AltitudeControlInput altitude, double dt_sec);
 
     // AC_PosControl's desired path (NE metres, up-positive metres): input_pos_xyz
     void shape_position_target(const PositionControl3DState& state, const Vector3D& target_ned, double dt_sec);
     PositionControl3DOutput run_takeoff(const PositionControl3DPositionInput& input, double dt_sec);
-    PositionControl3DOutput run_landing(const PositionControl3DPositionInput& input, double dt_sec);
-    void enter_phase(FlightPhase phase, const PositionControl3DPositionInput& input);
+    PositionControl3DOutput run_landing(
+        const PositionControl3DPositionInput& input, double dt_sec, bool pause_descent);
+    void enter_phase(FlightPhase phase, const PositionControl3DState& state);
     double normalized_thrust_at_duty(double duty) const;
     double takeoff_throttle_to_normalized_thrust(double throttle) const;
 
@@ -102,13 +108,16 @@ private:
     double phase_time_sec_{0.0};
     double ground_z_ned_{0.0};
     double hold_x_ned_{0.0}, hold_y_ned_{0.0};
+    double descend_yaw_rad_{0.0};
     double landed_candidate_sec_{0.0};
     bool landed_maybe_{false}, landed_{false};
     bool takeoff_land_complete_{true};
     bool takeoff_controller_initialized_{false};
     double takeoff_slew_throttle_{0.0};
     double landing_vel_up_mps_{0.0}, landing_accel_up_mps2_{0.0};
+    bool landing_shaping_started_{false};
     std::shared_ptr<const ApMotorThrottleLimits> motor_limits_{};
+    std::shared_ptr<const ApLandingStatus> landing_status_{};
     bool shaping_started_{false};
     double pos_ne_[2]{0.0, 0.0}, vel_ne_[2]{0.0, 0.0}, accel_ne_[2]{0.0, 0.0};
     double pos_up_{0.0}, vel_up_{0.0}, accel_up_{0.0};

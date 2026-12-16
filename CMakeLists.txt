@@ -338,6 +338,13 @@ if(BUILD_TESTING)
     add_test(NAME ap_position_control_backends_smoke
         COMMAND ap_position_control_backends_smoke)
 
+    add_executable(ap_descend_test test/ap_descend_test.cpp)
+    target_link_libraries(ap_descend_test PRIVATE hakoniwa_drone_control_adapter_ap)
+    if(HAKONIWA_AP_ENABLE_EKF3)
+        hakoniwa_ap_link_standalone_lowpass(ap_descend_test)
+    endif()
+    add_test(NAME ap_descend_test COMMAND ap_descend_test)
+
     add_executable(ap_sensor_filters_smoke test/ap_sensor_filters_smoke.cpp)
     target_include_directories(ap_sensor_filters_smoke PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/plugin)
