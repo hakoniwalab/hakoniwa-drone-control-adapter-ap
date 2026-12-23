@@ -7,6 +7,7 @@
 #include "hakoniwa/drone/control_adapter/ap_altitude_control_backend.hpp"
 #include "hakoniwa/drone/control_adapter/ap_attitude_control_backend.hpp"
 #include "hakoniwa/drone/control_adapter/ap_control_allocation_backend.hpp"
+#include "hakoniwa/drone/control_adapter/ap_flight_supervisor.hpp"
 #include "hakoniwa/drone/control_adapter/ap_horizontal_position_control_backend.hpp"
 #include "hakoniwa/drone/control_adapter/ap_position_control_3d_backend.hpp"
 #include "hakoniwa/drone/control_adapter/ap_rate_control_backend.hpp"
@@ -72,6 +73,7 @@ struct ArdupilotControllerConfig {
     // as the exporter writes it.
     ApPositionShapingConfig position_shaping{true, 0.0, 5.0, 2.5, 5.0};
     ApFlightPhaseConfig flight_phase{};
+    ApFlightSupervisorConfig flight_supervisor{};
     ApAltitudeControlBackendConfig altitude_control{};
     ApHorizontalPositionControlBackendConfig horizontal_control{};
     ApAttitudeControlBackendConfig attitude_control{};

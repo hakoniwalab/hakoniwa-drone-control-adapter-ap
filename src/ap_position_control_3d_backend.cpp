@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "hakoniwa/drone/control_adapter/ap_position_control_3d_backend.hpp"
+#include "hakoniwa/drone/control_adapter/ap_flight_supervisor.hpp"
 
 #include <AP_Math/AP_Math.h>
 #include <AP_Math/control.h>
@@ -125,28 +126,49 @@ void ApPositionControl3DBackend::reset()
     takeoff_controller_initialized_ = false;
     takeoff_slew_throttle_ = 0.0;
     landing_vel_up_mps_ = landing_accel_up_mps2_ = 0.0;
+    landing_shaping_started_ = false;
 }
 
-void ApPositionControl3DBackend::enter_phase(FlightPhase phase, const PositionControl3DPositionInput& input)
+void ApPositionControl3DBackend::enter_phase(FlightPhase phase, const PositionControl3DState& state)
 {
+    const bool continue_landing = phase_started_ && flight_phase_ == FlightPhase::Landing && landing_shaping_started_;
+    const bool leaving_descend = phase_started_ && flight_phase_ == FlightPhase::Descend;
     flight_phase_ = phase;
     phase_started_ = true;
+    if (phase == FlightPhase::Descend) {
+        descend_yaw_rad_ = state.yaw_rad;
+        // ModeLand::do_not_use_GPS keeps the vertical path and landing detector running.
+        if (continue_landing) {
+            return;
+        }
+    }
     phase_time_sec_ = 0.0;
     landed_candidate_sec_ = 0.0;
     landed_maybe_ = landed_ = false;
     takeoff_land_complete_ = true;
     takeoff_controller_initialized_ = false;
     takeoff_slew_throttle_ = 0.0;
-    landing_vel_up_mps_ = -input.state.velocity.z;
+    landing_vel_up_mps_ = -state.velocity.z;
     landing_accel_up_mps2_ = 0.0;
-    hold_x_ned_ = input.state.position.x;
-    hold_y_ned_ = input.state.position.y;
+    landing_shaping_started_ = phase == FlightPhase::Descend ||
+        (phase == FlightPhase::Landing && flight_phase_config_.landing_profile);
+    shaping_started_ = false;
+    // ModeLand::init keeps an active vertical controller. The altitude backend
+    // is already reset at construction, on reset, and while on the ground.
+    if (phase == FlightPhase::Descend) {
+        return;
+    }
+    hold_x_ned_ = state.position.x;
+    hold_y_ned_ = state.position.y;
     if (phase == FlightPhase::Takeoff || !std::isfinite(ground_z_ned_)) {
-        ground_z_ned_ = input.state.position.z;
+        ground_z_ned_ = state.position.z;
     }
     altitude_.reset();
     horizontal_.reset();
-    shaping_started_ = false;
+    if (leaving_descend) {
+        altitude_.set_acceleration_feedforward(0.0);
+        horizontal_.set_acceleration_feedforward(0.0, 0.0);
+    }
 }
 
 PositionControl3DOutput ApPositionControl3DBackend::run_takeoff(
@@ -243,20 +265,23 @@ PositionControl3DOutput ApPositionControl3DBackend::run_takeoff(
 }
 
 PositionControl3DOutput ApPositionControl3DBackend::run_landing(
-    const PositionControl3DPositionInput& input, double dt_sec)
+    const PositionControl3DPositionInput& input, double dt_sec, bool pause_descent)
 {
     if (!std::isfinite(dt_sec) || dt_sec <= 0.0) {
         throw std::invalid_argument("landing control dt must be positive");
     }
     phase_time_sec_ += dt_sec;
+    const bool descend = input.flight_phase == FlightPhase::Descend;
+    const double yaw = descend ? descend_yaw_rad_ : input.target_yaw_rad.value_or(input.state.yaw_rad);
+    const std::optional<double> yaw_rate = descend ? std::optional{0.0} : input.target_yaw_rate_rad_sec;
     if (landed_) {
         PositionControl3DOutput output{};
-        output.target_attitude = from_euler(0.0, 0.0, input.target_yaw_rad.value_or(input.state.yaw_rad));
+        output.target_attitude = from_euler(0.0, 0.0, yaw);
         // ArduCopter returns to GROUND_IDLE after touchdown.  Its actuator
         // settles at MOT_SPIN_ARM; expose the equivalent rotor thrust.
         output.thrust.body_z = -normalized_thrust_at_duty(
             flight_phase_config_.motor_spin_arm);
-        output.target_yaw_rate_rad_sec = input.target_yaw_rate_rad_sec;
+        output.target_yaw_rate_rad_sec = yaw_rate;
         return output;
     }
 
@@ -276,11 +301,17 @@ PositionControl3DOutput ApPositionControl3DBackend::run_landing(
     // input_vel_accel_z() and shape_vel_accel().  Keep the same up-positive desired
     // velocity/acceleration state and apply WPNAV_ACCEL_Z and PSC_JERK_Z before the
     // vertical controller sees the landing command.
+    if (!landing_shaping_started_) {
+        landing_vel_up_mps_ = -input.state.velocity.z;
+        landing_accel_up_mps2_ = 0.0;
+        landing_shaping_started_ = true;
+    }
     const float dt = static_cast<float>(dt_sec);
     float shaped_velocity = static_cast<float>(landing_vel_up_mps_);
     float shaped_acceleration = static_cast<float>(landing_accel_up_mps2_);
     update_vel_accel(shaped_velocity, shaped_acceleration, dt, 0.0f, 0.0f);
-    shape_vel_accel(-static_cast<float>(descent_speed), 0.0f,
+    const float climb_rate = pause_descent ? 0.0f : -static_cast<float>(descent_speed);
+    shape_vel_accel(climb_rate, 0.0f,
                     shaped_velocity, shaped_acceleration,
                     -static_cast<float>(shaping_.acceleration_z_mps2),
                     static_cast<float>(shaping_.acceleration_z_mps2),
@@ -292,15 +323,25 @@ PositionControl3DOutput ApPositionControl3DBackend::run_landing(
     AltitudeControlInput altitude{};
     altitude.mode = AltitudeControlMode::Velocity;
     altitude.target_velocity.vz = landing_vel_up_mps_;
-    HorizontalPositionControlInput horizontal{};
-    horizontal.mode = HorizontalControlMode::Position;
-    horizontal.target_position = {hold_x_ned_, hold_y_ned_};
-    auto output = run(input.state, altitude, horizontal, input.target_yaw_rad,
-                      input.target_yaw_rate_rad_sec, dt_sec);
+    PositionControl3DOutput output{};
+    if (descend) {
+        // ModeLand::nogps_run with no pilot input commands level attitude and zero yaw rate.
+        output.target_attitude = from_euler(0.0, 0.0, yaw);
+        output.target_yaw_rate_rad_sec = yaw_rate;
+        output.thrust = run_altitude(input.state, altitude, dt_sec);
+        altitude_.set_target_thrust_angle(0.0);
+    } else {
+        HorizontalPositionControlInput horizontal{};
+        horizontal.mode = HorizontalControlMode::Position;
+        horizontal.target_position = {hold_x_ned_, hold_y_ned_};
+        output = run(input.state, altitude, horizontal, input.target_yaw_rad, yaw_rate, dt_sec);
+    }
 
-    const double acceleration = std::sqrt(input.state.acceleration.x * input.state.acceleration.x +
-                                          input.state.acceleration.y * input.state.acceleration.y +
-                                          input.state.acceleration.z * input.state.acceleration.z);
+    // In positionless LAND, use vertical acceleration for the touchdown gate.
+    const double acceleration = descend ? std::abs(input.state.acceleration.z) :
+        std::sqrt(input.state.acceleration.x * input.state.acceleration.x +
+                  input.state.acceleration.y * input.state.acceleration.y +
+                  input.state.acceleration.z * input.state.acceleration.z);
     const bool thrust_lower = output.thrust.body_z >= -1.0e-3 || (motor_limits_ && motor_limits_->lower);
     const bool contact = height <= 0.10 && std::abs(input.state.velocity.z) < 1.0 &&
                          acceleration < 1.0 && thrust_lower;
@@ -374,12 +415,6 @@ PositionControl3DOutput ApPositionControl3DBackend::run(
     const std::optional<double>& target_yaw_rate_rad_sec,
     double dt_sec)
 {
-    // The altitude stage is up-positive (interface-spec AltitudeControl), the
-    // 3D stage NED.
-    altitude.attitude = state.attitude;
-    altitude.position.z = -state.position.z;
-    altitude.velocity.vz = -state.velocity.z;
-    altitude.acceleration.az = -state.acceleration.z;
     const Vector3D body = ned_to_body(state.attitude, state.velocity);
     altitude.body_velocity = {body.x, body.y, -body.z};
 
@@ -394,7 +429,7 @@ PositionControl3DOutput ApPositionControl3DBackend::run(
     const double yaw = target_yaw_rad.value_or(state.yaw_rad);
     horizontal.yaw_rad = yaw;
 
-    const NormalizedVerticalThrustCommand thrust = altitude_.run(altitude, dt_sec);
+    const NormalizedVerticalThrustCommand thrust = run_altitude(state, altitude, dt_sec);
     const HorizontalTiltTarget tilt = horizontal_.run(horizontal, dt_sec);
 
     PositionControl3DOutput output{};
@@ -407,18 +442,46 @@ PositionControl3DOutput ApPositionControl3DBackend::run(
     return output;
 }
 
+NormalizedVerticalThrustCommand ApPositionControl3DBackend::run_altitude(
+    const PositionControl3DState& state, AltitudeControlInput altitude, double dt_sec)
+{
+    // The altitude stage is up-positive. The 3D stage is NED.
+    altitude.attitude = state.attitude;
+    altitude.position.z = -state.position.z;
+    altitude.velocity.vz = -state.velocity.z;
+    altitude.acceleration.az = -state.acceleration.z;
+    return altitude_.run(altitude, dt_sec);
+}
+
 PositionControl3DOutput ApPositionControl3DBackend::run_position(
     const PositionControl3DPositionInput& input, double dt_sec)
 {
+    switch (input.flight_phase) {
+    case FlightPhase::Normal:
+    case FlightPhase::Takeoff:
+    case FlightPhase::Landing:
+    case FlightPhase::Descend:
+        break;
+    default:
+        throw std::invalid_argument("unknown position control flight phase");
+    }
     if (!phase_dispatch_bypass_) {
         if (!phase_started_ || input.flight_phase != flight_phase_) {
-            enter_phase(input.flight_phase, input);
+            enter_phase(input.flight_phase, input.state);
         }
         if (input.flight_phase == FlightPhase::Takeoff && flight_phase_config_.takeoff_profile) {
             return run_takeoff(input, dt_sec);
         }
-        if (input.flight_phase == FlightPhase::Landing && flight_phase_config_.landing_profile) {
-            return run_landing(input, dt_sec);
+        const bool pause_descent = landing_status_ && landing_status_->pause_descent;
+        if (input.flight_phase == FlightPhase::Descend ||
+            (input.flight_phase == FlightPhase::Landing && (flight_phase_config_.landing_profile || pause_descent))) {
+            return run_landing(input, dt_sec, pause_descent);
+        }
+        if (input.flight_phase == FlightPhase::Landing && landing_shaping_started_) {
+            // The pause ended with the landing profile disabled. Resume the caller's position target.
+            landing_shaping_started_ = false;
+            shaping_started_ = false;
+            altitude_.set_acceleration_feedforward(0.0);
         }
     }
     if (shaping_.enabled) {
@@ -462,6 +525,9 @@ PositionControl3DOutput ApPositionControl3DBackend::run_position(
 PositionControl3DOutput ApPositionControl3DBackend::run_velocity(
     const PositionControl3DVelocityInput& input, double dt_sec)
 {
+    if (phase_started_ && flight_phase_ == FlightPhase::Descend) {
+        enter_phase(FlightPhase::Normal, input.state);
+    }
     // Velocity targets are not shaped here; a later position target restarts the path from the vehicle.
     shaping_started_ = false;
     altitude_.set_acceleration_feedforward(0.0);

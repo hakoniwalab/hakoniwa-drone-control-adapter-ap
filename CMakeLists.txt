@@ -14,10 +14,6 @@ if(HAKO_ENABLE_SENSOR_MODEL_V2)
     add_compile_definitions(HAKO_ENABLE_SENSOR_MODEL_V2)
 endif()
 
-# ArduPilot's plugin always implements the flight-phase contract.  The public
-# headers, static library, plugin and tests must use the same ABI revision.
-add_compile_definitions(HAKO_ENABLE_FLIGHT_PHASE)
-
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
@@ -48,6 +44,7 @@ add_library(hakoniwa_drone_control_adapter_ap STATIC
     src/ap_altitude_control_backend.cpp
     src/ap_attitude_control_backend.cpp
     src/ap_control_allocation_backend.cpp
+    src/ap_flight_supervisor.cpp
     src/ap_horizontal_position_control_backend.cpp
     src/ap_position_control_3d_backend.cpp
     src/ap_rate_control_backend.cpp
@@ -276,6 +273,14 @@ if(BUILD_TESTING)
         COMMAND ${Python3_EXECUTABLE} -m unittest discover
             -s ${CMAKE_CURRENT_SOURCE_DIR}/test -p test_*.py)
 
+    add_executable(ap_flight_supervisor_test test/ap_flight_supervisor_test.cpp)
+    target_link_libraries(ap_flight_supervisor_test PRIVATE hakoniwa_drone_control_adapter_ap)
+    if(HAKONIWA_AP_ENABLE_EKF3)
+        hakoniwa_ap_link_standalone_lowpass(ap_flight_supervisor_test)
+    endif()
+    add_test(NAME ap_flight_supervisor_test COMMAND ap_flight_supervisor_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/config/ardupilot-controller-config.json)
+
     if(HAKO_ENABLE_SENSOR_MODEL_V2)
         add_executable(ap_sensor_model_v2_smoke test/ap_sensor_model_v2_smoke.cpp)
         target_link_libraries(ap_sensor_model_v2_smoke PRIVATE hakoniwa_drone_control_adapter_ap)
@@ -333,6 +338,13 @@ if(BUILD_TESTING)
     add_test(NAME ap_position_control_backends_smoke
         COMMAND ap_position_control_backends_smoke)
 
+    add_executable(ap_descend_test test/ap_descend_test.cpp)
+    target_link_libraries(ap_descend_test PRIVATE hakoniwa_drone_control_adapter_ap)
+    if(HAKONIWA_AP_ENABLE_EKF3)
+        hakoniwa_ap_link_standalone_lowpass(ap_descend_test)
+    endif()
+    add_test(NAME ap_descend_test COMMAND ap_descend_test)
+
     add_executable(ap_sensor_filters_smoke test/ap_sensor_filters_smoke.cpp)
     target_include_directories(ap_sensor_filters_smoke PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/plugin)
@@ -340,6 +352,7 @@ if(BUILD_TESTING)
         hakoniwa_drone_control_adapter_ap ${CMAKE_DL_LIBS})
     if(HAKONIWA_AP_ENABLE_EKF3)
         hakoniwa_ap_link_standalone_lowpass(ap_sensor_filters_smoke)
+        target_compile_definitions(ap_sensor_filters_smoke PRIVATE HAKO_AP_PLUGIN_WITH_EKF3)
     endif()
     add_dependencies(ap_sensor_filters_smoke hakoniwa_drone_control_adapter_ap_plugin)
     add_test(NAME ap_sensor_filters_smoke COMMAND ap_sensor_filters_smoke
@@ -347,6 +360,15 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/config/ardupilot-controller-config.json)
 
     if(HAKONIWA_AP_ENABLE_EKF3)
+        add_executable(ap_flight_supervisor_ekf_test test/ap_flight_supervisor_ekf_test.cpp)
+        target_link_libraries(ap_flight_supervisor_ekf_test PRIVATE hakoniwa_drone_control_adapter_ap_ekf3)
+        if(APPLE)
+            target_link_options(ap_flight_supervisor_ekf_test PRIVATE "-Wl,-dead_strip")
+        elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_link_options(ap_flight_supervisor_ekf_test PRIVATE "-Wl,--gc-sections")
+        endif()
+        add_test(NAME ap_flight_supervisor_ekf_test COMMAND ap_flight_supervisor_ekf_test)
+
         add_executable(ap_ekf3_backend_smoke
             test/ap_ekf3_backend_smoke.cpp)
         target_link_libraries(ap_ekf3_backend_smoke

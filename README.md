@@ -60,6 +60,14 @@ position and velocity produce the expected NED estimate without east-axis
 leakage. The test also covers the distinct armed-on-ground and in-air states;
 the backend does not infer one from the other.
 
+Hosts can create the flight supervisor after EKF3 in the same plugin context.
+It applies ArduCopter's EKF and radio failsafes to GUIDED and LOITER. It reports
+the active mode for the host to fly and keeps the failsafe mode after recovery
+until a pilot mode change succeeds, the vehicle disarms, or the host resets it.
+`Descend` uses the landing speed profile with a level attitude and holds the
+heading from entry. The position backend honors the supervisor's four-second
+failsafe pause in both `Landing` and `Descend`.
+
 The current scope intentionally excludes:
 
 - integration into the normal `hakoniwa-drone-pro` build

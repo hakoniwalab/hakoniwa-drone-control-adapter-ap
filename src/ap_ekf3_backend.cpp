@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <hakoniwa/drone/control_adapter/ap_ekf3_backend.hpp>
+#include <hakoniwa/drone/control_adapter/ap_flight_supervisor.hpp>
 
 #include <AP_DAL/AP_DAL.h>
 #include <AP_HAL/AP_HAL.h>
@@ -20,6 +21,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -89,10 +91,18 @@ namespace hakoniwa::drone::control_adapter {
 
 class ApEkf3Backend::Impl {
 public:
-    Impl()
+    explicit Impl(std::shared_ptr<ApEkfStatus> supervisor_status)
         : dal_(AP::dal())
         , ekf_(std::make_unique<NavEKF3>())
+        , supervisor_status_(std::move(supervisor_status))
     {
+    }
+
+    void clear_supervisor_status()
+    {
+        if (supervisor_status_) {
+            *supervisor_status_ = {};
+        }
     }
 
     void apply_frontend_parameters()
@@ -112,6 +122,7 @@ public:
         // observable state as a fresh adapter instance.
         ekf_ = std::make_unique<NavEKF3>();
         apply_frontend_parameters();
+        clear_supervisor_status();
         initialised_ = false;
         state_ = {};
         current_time_usec_ = 0;
@@ -401,6 +412,9 @@ public:
             initialised_ = ekf_->InitialiseFilter();
         }
         if (initialised_) {
+            if (supervisor_status_ && std::exchange(supervisor_status_->yaw_reset_requested, false)) {
+                ekf_->requestYawReset();
+            }
             ekf_->UpdateFilter();
         }
         update_output();
@@ -519,24 +533,43 @@ public:
         float position_ratio = 0.0f;
         float height_ratio = 0.0f;
         float tas_ratio = 0.0f;
-        Vector3f magnetic_ratio;
+        Vector3f magnetic_ratio{};
         Vector2f offset;
-        if (ekf_->getVariances(
+        const bool variances_valid = ekf_->getVariances(
                 velocity_ratio,
                 position_ratio,
                 height_ratio,
                 magnetic_ratio,
                 tas_ratio,
-                offset)) {
+                offset);
+        if (variances_valid) {
             state_.horizontal_velocity_innovation_test_ratio = velocity_ratio;
             state_.vertical_velocity_innovation_test_ratio = velocity_ratio;
             state_.horizontal_position_innovation_test_ratio = position_ratio;
             state_.vertical_position_innovation_test_ratio = height_ratio;
         }
+        if (supervisor_status_) {
+            Location origin;
+            std::uint16_t filter_faults = 0;
+            ekf_->getFilterFaults(filter_faults);
+            // Copter always uses a started EKF with no filter faults for inertial navigation.
+            auto& shared = *supervisor_status_;
+            shared.origin_set = ekf_->getOriginLLH(origin);
+            shared.usable = filter_faults == 0;
+            shared.horiz_pos_abs = status.flags.horiz_pos_abs;
+            shared.pred_horiz_pos_abs = status.flags.pred_horiz_pos_abs;
+            shared.const_pos_mode = status.flags.const_pos_mode;
+            shared.variances_valid = variances_valid;
+            shared.velocity_variance = velocity_ratio;
+            shared.position_variance = position_ratio;
+            shared.height_variance = height_ratio;
+            shared.magnetic_variance = {magnetic_ratio.x, magnetic_ratio.y, magnetic_ratio.z};
+        }
     }
 
     AP_DAL& dal_;
     std::unique_ptr<NavEKF3> ekf_;
+    std::shared_ptr<ApEkfStatus> supervisor_status_;
     EkfAdapterConfig config_{};
     double gps_lag_sec_{0.0};
     EkfEstimatedState state_{};
@@ -589,11 +622,19 @@ public:
 };
 
 ApEkf3Backend::ApEkf3Backend()
-    : impl_(std::make_unique<Impl>())
+    : ApEkf3Backend(nullptr)
 {
 }
 
-ApEkf3Backend::~ApEkf3Backend() = default;
+ApEkf3Backend::ApEkf3Backend(std::shared_ptr<ApEkfStatus> supervisor_status)
+    : impl_(std::make_unique<Impl>(std::move(supervisor_status)))
+{
+}
+
+ApEkf3Backend::~ApEkf3Backend()
+{
+    impl_->clear_supervisor_status();
+}
 
 void ApEkf3Backend::reset() { impl_->reset(); }
 void ApEkf3Backend::set_config(const EkfAdapterConfig& config) { impl_->config_ = config; }
